@@ -1847,10 +1847,23 @@ impl<'a> GgufFile<'a> {
                     s.to_owned()
                 } else if let Some(u) = val.as_u32() {
                     format!("profile_{u}")
+                } else if let Some(arr) = val.as_usize_array() {
+                    if arr.is_empty() {
+                        return Err(K3Error::CapabilityMismatch {
+                            architecture: "dory".to_owned(),
+                            reason: "dory.rope.profile integer array must not be empty".to_owned(),
+                        });
+                    }
+                    let joined = arr
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    format!("profile_array:{joined}")
                 } else {
                     return Err(K3Error::CapabilityMismatch {
                         architecture: "dory".to_owned(),
-                        reason: "dory.rope.profile must be a string or integer".to_owned(),
+                        reason: "dory.rope.profile must be a string, integer, or non-negative integer array".to_owned(),
                     });
                 }
             }
@@ -2758,6 +2771,66 @@ mod tests {
         let display_str = format!("{dory}");
         assert!(display_str.contains("DoryMetadata"));
         assert!(display_str.contains("kv_mode='per_loop'"));
+    }
+
+    #[test]
+    fn test_dory_rope_profile_integer_array_and_empty_rejection() {
+        let profile_72: Vec<i32> = (0..72)
+            .map(|idx| if idx % 2 == 0 { 2 } else { 1 })
+            .collect();
+        let extra_kvs = [
+            ("dory.input_layer_count", GgufValue::Uint32(16)),
+            ("dory.recurrent_layer_count", GgufValue::Uint32(40)),
+            ("dory.output_layer_count", GgufValue::Uint32(16)),
+            ("dory.layer_pattern", GgufValue::String("S-*-")),
+            (
+                "dory.rope.profile",
+                GgufValue::Array(GgufArray::Int32(profile_72.clone())),
+            ),
+        ];
+        let bytes = create_synthetic_gguf_v3_with_kvs("dory", 32, &extra_kvs, &[]);
+        let gguf = GgufFile::parse(&bytes).expect("parse 72-element dory.rope.profile array");
+        let dory = gguf.dory().expect("dory metadata present");
+        let expected = format!(
+            "profile_array:{}",
+            profile_72
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        assert_eq!(dory.rope_profile(), expected);
+
+        let u32_kvs = [
+            ("dory.input_layer_count", GgufValue::Uint32(1)),
+            ("dory.recurrent_layer_count", GgufValue::Uint32(1)),
+            ("dory.output_layer_count", GgufValue::Uint32(1)),
+            ("dory.layer_pattern", GgufValue::String("S-*")),
+            (
+                "dory.rope.profile",
+                GgufValue::Array(GgufArray::Uint32(vec![2, 1, 2])),
+            ),
+        ];
+        let u32_bytes = create_synthetic_gguf_v3_with_kvs("dory", 32, &u32_kvs, &[]);
+        let u32_gguf = GgufFile::parse(&u32_bytes).expect("parse u32 array rope.profile");
+        assert_eq!(
+            u32_gguf.dory().expect("dory metadata").rope_profile(),
+            "profile_array:2,1,2"
+        );
+
+        let empty_kvs = [
+            ("dory.input_layer_count", GgufValue::Uint32(1)),
+            ("dory.recurrent_layer_count", GgufValue::Uint32(1)),
+            ("dory.output_layer_count", GgufValue::Uint32(1)),
+            ("dory.layer_pattern", GgufValue::String("S-*")),
+            (
+                "dory.rope.profile",
+                GgufValue::Array(GgufArray::Uint32(Vec::new())),
+            ),
+        ];
+        let empty_bytes = create_synthetic_gguf_v3_with_kvs("dory", 32, &empty_kvs, &[]);
+        let err = GgufFile::parse(&empty_bytes).expect_err("empty rope.profile array must fail");
+        assert!(matches!(err, K3Error::CapabilityMismatch { .. }));
     }
 
     #[test]
