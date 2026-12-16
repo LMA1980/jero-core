@@ -1033,6 +1033,9 @@ pub struct ModelMetadata {
     vocab_size: Option<usize>,
     attn_logit_softcapping: Option<f32>,
     final_logit_softcapping: Option<f32>,
+    loop_start: Option<usize>,
+    loop_end: Option<usize>,
+    loop_count: Option<usize>,
 }
 
 impl ModelMetadata {
@@ -1294,6 +1297,24 @@ impl ModelMetadata {
         self.final_logit_softcapping
     }
 
+    /// Returns the recurrent loop start layer (`{arch}.loop.start`), if present.
+    #[must_use]
+    pub const fn loop_start(&self) -> Option<usize> {
+        self.loop_start
+    }
+
+    /// Returns the recurrent loop end layer (`{arch}.loop.end`), if present.
+    #[must_use]
+    pub const fn loop_end(&self) -> Option<usize> {
+        self.loop_end
+    }
+
+    /// Returns the recurrent loop pass count (`{arch}.loop.count`), if present.
+    #[must_use]
+    pub const fn loop_count(&self) -> Option<usize> {
+        self.loop_count
+    }
+
     /// Overrides the `MLA` compressed KV latent dimensions on this [`ModelMetadata`].
     #[must_use]
     pub const fn with_mla_dims(mut self, kv_lora_rank: usize, qk_rope_head_dim: usize) -> Self {
@@ -1415,6 +1436,9 @@ impl ModelMetadata {
             vocab_size: parts.vocab_size,
             attn_logit_softcapping: None,
             final_logit_softcapping: None,
+            loop_start: None,
+            loop_end: None,
+            loop_count: None,
         }
     }
 }
@@ -1662,7 +1686,17 @@ impl<'a> GgufFile<'a> {
         let residual_scale = lookup_f32("residual_scale");
         let attention_scale = lookup_f32("attention.scale");
         let logit_scale = lookup_f32("logit_scale");
-        let feed_forward_length = lookup_usize("feed_forward_length");
+        let raw_feed_forward_length = lookup_usize("feed_forward_length");
+        let tensor_dense_ffn_length = if expert_count.unwrap_or(0) == 0 && embedding_dim > 0 {
+            infer_dense_ffn_length_from_tensors(
+                &parsed_tensors.descriptors,
+                embedding_dim,
+                layer_count,
+            )
+        } else {
+            None
+        };
+        let feed_forward_length = tensor_dense_ffn_length.or(raw_feed_forward_length);
         let rope_freq_base = lookup_f32("rope.freq_base");
         let rope_dimension_count = lookup_usize("rope.dimension_count");
         let rms_norm_eps = lookup_f32("attention.layer_norm_rms_epsilon");
@@ -1676,6 +1710,9 @@ impl<'a> GgufFile<'a> {
         });
         let attn_logit_softcapping = lookup_f32("attn_logit_softcapping");
         let final_logit_softcapping = lookup_f32("final_logit_softcapping");
+        let loop_start = lookup_usize("loop.start");
+        let loop_end = lookup_usize("loop.end");
+        let loop_count = lookup_usize("loop.count");
 
         let metadata = ModelMetadata {
             architecture,
@@ -1718,6 +1755,9 @@ impl<'a> GgufFile<'a> {
             vocab_size,
             attn_logit_softcapping,
             final_logit_softcapping,
+            loop_start,
+            loop_end,
+            loop_count,
         };
 
         Ok(Self {
@@ -2505,6 +2545,33 @@ pub mod test_helpers {
     }
 }
 
+/// Infers dense MLP intermediate dimension from unfused `ffn_gate` or `ffn_up` tensors when present.
+fn infer_dense_ffn_length_from_tensors(
+    descriptors: &[TensorDescriptor],
+    embedding_dim: usize,
+    layer_count: usize,
+) -> Option<usize> {
+    let check_layer = |layer_idx: usize| -> Option<usize> {
+        for suffix in ["ffn_gate.weight", "ffn_up.weight"] {
+            let name = format!("blk.{layer_idx}.{suffix}");
+            if let Some(desc) = descriptors.iter().find(|t| t.name == name)
+                && desc.shape.len() == 2
+                && desc.shape[0] == embedding_dim
+                && desc.shape[1] > 0
+            {
+                return Some(desc.shape[1]);
+            }
+        }
+        None
+    };
+
+    if let Some(dim) = check_layer(0) {
+        return Some(dim);
+    }
+    let limit = layer_count.min(16);
+    (1..limit).find_map(check_layer)
+}
+
 #[cfg(test)]
 mod tests {
     use super::test_helpers::{create_synthetic_gguf_v3, create_synthetic_gguf_v3_with_kvs};
@@ -3163,5 +3230,53 @@ mod tests {
         assert_eq!(gm.tensors()[0].byte_len(), 128 * 32 / 128 * 32 + 32);
         assert_eq!(gm.tensors()[1].quant(), QuantType::MXFP4);
         assert_eq!(gm.tensors()[1].byte_len(), 32 * 32 / 32 * 17);
+    }
+
+    #[test]
+    fn test_iq_tensors_and_lfm2_dense_ffn_override() {
+        let llama_kvs = [("llama.block_count", GgufValue::Uint32(1))];
+        let iq_specs = [
+            ("t_iq2_xxs", QuantType::IQ2_XXS, 66_usize),
+            ("t_iq2_xs", QuantType::IQ2_XS, 74_usize),
+            ("t_iq3_xxs", QuantType::IQ3_XXS, 98_usize),
+            ("t_iq1_s", QuantType::IQ1_S, 50_usize),
+            ("t_iq3_s", QuantType::IQ3_S, 110_usize),
+            ("t_iq2_s", QuantType::IQ2_S, 82_usize),
+            ("t_iq4_xs", QuantType::IQ4_XS, 136_usize),
+            ("t_iq1_m", QuantType::IQ1_M, 56_usize),
+        ];
+        let iq_tensor_defs: Vec<(&str, QuantType, &[usize])> = iq_specs
+            .iter()
+            .map(|(name, q, _)| (*name, *q, &[256_usize, 2_usize][..]))
+            .collect();
+        let iq_bytes = create_synthetic_gguf_v3_with_kvs("llama", 32, &llama_kvs, &iq_tensor_defs);
+        let iq_gguf = GgufFile::parse(&iq_bytes).expect("parse iq gguf");
+        for (idx, (_, expected_q, block_bytes)) in iq_specs.iter().enumerate() {
+            let td = &iq_gguf.metadata().tensors()[idx];
+            assert_eq!(td.quant(), *expected_q);
+            assert_eq!(td.byte_len(), 2 * block_bytes);
+        }
+
+        let lfm2_dense_kvs = [
+            ("lfm2.block_count", GgufValue::Uint32(4)),
+            ("lfm2.embedding_length", GgufValue::Uint32(256)),
+            ("lfm2.feed_forward_length", GgufValue::Uint32(512)),
+            ("lfm2.attention.head_count", GgufValue::Uint32(8)),
+            (
+                "lfm2.attention.head_count_kv",
+                GgufValue::Array(GgufArray::Uint32(vec![0, 0, 4, 4])),
+            ),
+        ];
+        let lfm2_dense_bytes = create_synthetic_gguf_v3_with_kvs(
+            "lfm2",
+            32,
+            &lfm2_dense_kvs,
+            &[
+                ("blk.0.ffn_gate.weight", QuantType::Q4_K_M, &[256, 384]),
+                ("blk.0.ffn_up.weight", QuantType::Q4_K_M, &[256, 384]),
+            ],
+        );
+        let lfm2_dense = GgufFile::parse(&lfm2_dense_bytes).expect("parse lfm2 dense gguf");
+        assert_eq!(lfm2_dense.metadata().feed_forward_length(), Some(384));
     }
 }

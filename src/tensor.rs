@@ -38,6 +38,22 @@ pub enum QuantType {
     Q6_K,
     /// 4-bit non-linear integer quantization in blocks of 32 elements (`ggml_type = 20`).
     IQ4_NL,
+    /// 2.0625-bit importance-weighted integer quantization in blocks of 256 elements (`ggml_type = 16`).
+    IQ2_XXS,
+    /// 2.3125-bit importance-weighted integer quantization in blocks of 256 elements (`ggml_type = 17`).
+    IQ2_XS,
+    /// 2.5625-bit importance-weighted integer quantization in blocks of 256 elements (`ggml_type = 22`).
+    IQ2_S,
+    /// 1.5625-bit importance-weighted integer quantization in blocks of 256 elements (`ggml_type = 19`).
+    IQ1_S,
+    /// 1.75-bit importance-weighted integer quantization in blocks of 256 elements (`ggml_type = 29`).
+    IQ1_M,
+    /// 3.0625-bit importance-weighted integer quantization in blocks of 256 elements (`ggml_type = 18`).
+    IQ3_XXS,
+    /// 3.4375-bit importance-weighted integer quantization in blocks of 256 elements (`ggml_type = 21`).
+    IQ3_S,
+    /// 4.25-bit importance-weighted non-linear quantization in blocks of 256 elements (`ggml_type = 23`).
+    IQ4_XS,
     /// 1.58-bit base-3 ternary quantization in blocks of 256 elements (`ggml_type = 34`).
     TQ1_0,
     /// 2-bit ternary quantization in blocks of 256 elements (`ggml_type = 35`).
@@ -68,6 +84,14 @@ impl QuantType {
             Self::Q5_K => "Q5_K",
             Self::Q6_K => "Q6_K",
             Self::IQ4_NL => "IQ4_NL",
+            Self::IQ2_XXS => "IQ2_XXS",
+            Self::IQ2_XS => "IQ2_XS",
+            Self::IQ2_S => "IQ2_S",
+            Self::IQ1_S => "IQ1_S",
+            Self::IQ1_M => "IQ1_M",
+            Self::IQ3_XXS => "IQ3_XXS",
+            Self::IQ3_S => "IQ3_S",
+            Self::IQ4_XS => "IQ4_XS",
             Self::TQ1_0 => "TQ1_0",
             Self::TQ2_0 => "TQ2_0",
             Self::I2_S => "I2_S",
@@ -92,7 +116,15 @@ impl QuantType {
             12 => Some(Self::Q4_K_M),
             13 => Some(Self::Q5_K),
             14 => Some(Self::Q6_K),
+            16 => Some(Self::IQ2_XXS),
+            17 => Some(Self::IQ2_XS),
+            18 => Some(Self::IQ3_XXS),
+            19 => Some(Self::IQ1_S),
             20 => Some(Self::IQ4_NL),
+            21 => Some(Self::IQ3_S),
+            22 => Some(Self::IQ2_S),
+            23 => Some(Self::IQ4_XS),
+            29 => Some(Self::IQ1_M),
             30 => Some(Self::BF16),
             34 => Some(Self::TQ1_0),
             35 => Some(Self::TQ2_0),
@@ -119,7 +151,15 @@ impl QuantType {
             Self::Q4_K_M => 12,
             Self::Q5_K => 13,
             Self::Q6_K => 14,
+            Self::IQ2_XXS => 16,
+            Self::IQ2_XS => 17,
+            Self::IQ3_XXS => 18,
+            Self::IQ1_S => 19,
             Self::IQ4_NL => 20,
+            Self::IQ3_S => 21,
+            Self::IQ2_S => 22,
+            Self::IQ4_XS => 23,
+            Self::IQ1_M => 29,
             Self::BF16 => 30,
             Self::TQ1_0 => 34,
             Self::TQ2_0 => 35,
@@ -159,6 +199,14 @@ impl QuantType {
             | Self::Q4_K_M
             | Self::Q5_K
             | Self::Q6_K
+            | Self::IQ2_XXS
+            | Self::IQ2_XS
+            | Self::IQ2_S
+            | Self::IQ1_S
+            | Self::IQ1_M
+            | Self::IQ3_XXS
+            | Self::IQ3_S
+            | Self::IQ4_XS
             | Self::TQ1_0
             | Self::TQ2_0 => 256,
         }
@@ -183,12 +231,18 @@ impl QuantType {
             Self::Q8_0 => 34,
             Self::Q8_1 => 36,
             Self::Q2_K => 84,
-            Self::Q3_K => 110,
+            Self::Q3_K | Self::IQ3_S => 110,
             Self::Q4_K_M => 144,
             Self::Q5_K => 176,
             Self::Q6_K => 210,
+            Self::IQ2_XXS | Self::TQ2_0 => 66,
+            Self::IQ2_XS => 74,
+            Self::IQ2_S => 82,
+            Self::IQ1_S => 50,
+            Self::IQ1_M => 56,
+            Self::IQ3_XXS => 98,
+            Self::IQ4_XS => 136,
             Self::TQ1_0 => 54,
-            Self::TQ2_0 => 66,
             Self::I2_S => 32,
             Self::MXFP4 => 17,
         }
@@ -219,7 +273,15 @@ impl QuantType {
             | Self::Q5_0
             | Self::Q5_1
             | Self::Q8_0
-            | Self::IQ4_NL => 2,
+            | Self::IQ4_NL
+            | Self::IQ2_XXS
+            | Self::IQ2_XS
+            | Self::IQ2_S
+            | Self::IQ1_S
+            | Self::IQ1_M
+            | Self::IQ3_XXS
+            | Self::IQ3_S
+            | Self::IQ4_XS => 2,
             Self::Q2_K
             | Self::Q3_K
             | Self::Q4_K_M
@@ -1283,7 +1345,15 @@ mod tests {
             (12, Some(QuantType::Q4_K_M)),
             (13, Some(QuantType::Q5_K)),
             (14, Some(QuantType::Q6_K)),
+            (16, Some(QuantType::IQ2_XXS)),
+            (17, Some(QuantType::IQ2_XS)),
+            (18, Some(QuantType::IQ3_XXS)),
+            (19, Some(QuantType::IQ1_S)),
             (20, Some(QuantType::IQ4_NL)),
+            (21, Some(QuantType::IQ3_S)),
+            (22, Some(QuantType::IQ2_S)),
+            (23, Some(QuantType::IQ4_XS)),
+            (29, Some(QuantType::IQ1_M)),
             (30, Some(QuantType::BF16)),
             (34, Some(QuantType::TQ1_0)),
             (35, Some(QuantType::TQ2_0)),
@@ -1605,5 +1675,89 @@ mod tests {
                 .expect("I2_S FFN tensor byte size"),
             4_423_712
         );
+    }
+
+    #[test]
+    fn test_iq_quant_types_geometry() {
+        let iq_specs = [
+            (
+                QuantType::IQ2_XXS,
+                16_u32,
+                "IQ2_XXS",
+                256_usize,
+                66_usize,
+                2_usize,
+            ),
+            (
+                QuantType::IQ2_XS,
+                17_u32,
+                "IQ2_XS",
+                256_usize,
+                74_usize,
+                2_usize,
+            ),
+            (
+                QuantType::IQ3_XXS,
+                18_u32,
+                "IQ3_XXS",
+                256_usize,
+                98_usize,
+                2_usize,
+            ),
+            (
+                QuantType::IQ1_S,
+                19_u32,
+                "IQ1_S",
+                256_usize,
+                50_usize,
+                2_usize,
+            ),
+            (
+                QuantType::IQ3_S,
+                21_u32,
+                "IQ3_S",
+                256_usize,
+                110_usize,
+                2_usize,
+            ),
+            (
+                QuantType::IQ2_S,
+                22_u32,
+                "IQ2_S",
+                256_usize,
+                82_usize,
+                2_usize,
+            ),
+            (
+                QuantType::IQ4_XS,
+                23_u32,
+                "IQ4_XS",
+                256_usize,
+                136_usize,
+                2_usize,
+            ),
+            (
+                QuantType::IQ1_M,
+                29_u32,
+                "IQ1_M",
+                256_usize,
+                56_usize,
+                2_usize,
+            ),
+        ];
+
+        for (quant, type_id, name, block_elems, block_bytes, alignment) in iq_specs {
+            assert_eq!(QuantType::from_gguf_type_id(type_id), Some(quant));
+            assert_eq!(quant.ggml_type_id(), type_id);
+            assert_eq!(quant.as_str(), name);
+            assert_eq!(quant.block_elements(), block_elems);
+            assert_eq!(quant.block_bytes(), block_bytes);
+            assert_eq!(quant.alignment(), alignment);
+            assert!(quant.is_quantized());
+            assert_eq!(
+                quant.storage_bytes("w", block_elems * 2).expect("2 blocks"),
+                block_bytes * 2
+            );
+        }
     }
 }
