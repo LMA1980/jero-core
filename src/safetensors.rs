@@ -1269,3 +1269,416 @@ mod tests {
         ));
     }
 }
+
+/// Maximum permitted byte length of a `model.safetensors.index.json` file (`16 MiB`).
+pub const MAX_SAFETENSORS_INDEX_BYTES: usize = 16 * 1024 * 1024;
+
+/// Optional metadata block embedded inside `model.safetensors.index.json`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct SafeTensorsIndexMetadata {
+    /// Declared total tensor byte size summed across all shards.
+    #[serde(default)]
+    pub total_size: Option<u64>,
+}
+
+struct StrictWeightMap(BTreeMap<String, String>);
+
+struct StrictWeightMapVisitor;
+
+impl<'de> Visitor<'de> for StrictWeightMapVisitor {
+    type Value = StrictWeightMap;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a JSON object mapping tensor names to shard filenames")
+    }
+
+    fn visit_map<M>(self, mut map: M) -> Result<Self::Value, M::Error>
+    where
+        M: MapAccess<'de>,
+    {
+        let mut out = BTreeMap::new();
+        while let Some((k, v)) = map.next_entry::<String, String>()? {
+            if k.is_empty() {
+                return Err(serde::de::Error::custom("tensor name must not be empty"));
+            }
+            if out.insert(k.clone(), v).is_some() {
+                return Err(serde::de::Error::custom(format!(
+                    "duplicate tensor key '{k}' in weight_map"
+                )));
+            }
+        }
+        Ok(StrictWeightMap(out))
+    }
+}
+
+impl<'de> Deserialize<'de> for StrictWeightMap {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        deserializer.deserialize_map(StrictWeightMapVisitor)
+    }
+}
+
+#[derive(Deserialize)]
+struct RawSafeTensorsIndex {
+    #[serde(default)]
+    metadata: SafeTensorsIndexMetadata,
+    weight_map: StrictWeightMap,
+}
+
+/// Validated parser for Hugging Face `model.safetensors.index.json` multi-shard indices.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShardedSafeTensorsIndex {
+    metadata: SafeTensorsIndexMetadata,
+    weight_map: BTreeMap<String, String>,
+    shards: Vec<String>,
+}
+
+impl ShardedSafeTensorsIndex {
+    /// Parses and validates a bounded `model.safetensors.index.json` byte slice.
+    ///
+    /// Rejects oversized payloads (`> MAX_SAFETENSORS_INDEX_BYTES`), invalid UTF-8, missing/empty
+    /// `weight_map`, duplicate tensor keys, and unsafe shard paths (absolute paths, `..`,
+    /// directory separators, backslashes, or control/NUL characters).
+    ///
+    /// # Errors
+    /// Returns [`K3Error::TensorBoundsError`] if any structural or path-safety check fails.
+    pub fn from_json_bytes(bytes: &[u8]) -> Result<Self, K3Error> {
+        if bytes.is_empty() || bytes.len() > MAX_SAFETENSORS_INDEX_BYTES {
+            return Err(K3Error::TensorBoundsError {
+                tensor_name: "safetensors_index".to_owned(),
+                offset: 0,
+                byte_len: bytes.len(),
+                buffer_len: MAX_SAFETENSORS_INDEX_BYTES,
+                reason: format!(
+                    "index JSON length {} must be in 1..={MAX_SAFETENSORS_INDEX_BYTES}",
+                    bytes.len()
+                ),
+            });
+        }
+        let json = core::str::from_utf8(bytes).map_err(|err| K3Error::TensorBoundsError {
+            tensor_name: "safetensors_index".to_owned(),
+            offset: 0,
+            byte_len: bytes.len(),
+            buffer_len: bytes.len(),
+            reason: format!("invalid UTF-8 in SafeTensors index JSON: {err}"),
+        })?;
+        Self::from_json_str(json)
+    }
+
+    /// Parses and validates a `model.safetensors.index.json` UTF-8 string.
+    ///
+    /// # Errors
+    /// Returns [`K3Error::TensorBoundsError`] on invalid JSON, oversized payloads, missing or
+    /// empty `weight_map`, duplicate keys, or unsafe shard filenames.
+    pub fn from_json_str(json: &str) -> Result<Self, K3Error> {
+        if json.is_empty() || json.len() > MAX_SAFETENSORS_INDEX_BYTES {
+            return Err(K3Error::TensorBoundsError {
+                tensor_name: "safetensors_index".to_owned(),
+                offset: 0,
+                byte_len: json.len(),
+                buffer_len: MAX_SAFETENSORS_INDEX_BYTES,
+                reason: format!(
+                    "index JSON length {} must be in 1..={MAX_SAFETENSORS_INDEX_BYTES}",
+                    json.len()
+                ),
+            });
+        }
+        let raw: RawSafeTensorsIndex =
+            serde_json::from_str(json).map_err(|err| K3Error::TensorBoundsError {
+                tensor_name: "safetensors_index".to_owned(),
+                offset: 0,
+                byte_len: json.len(),
+                buffer_len: json.len(),
+                reason: format!("malformed SafeTensors index JSON: {err}"),
+            })?;
+
+        if raw.weight_map.0.is_empty() {
+            return Err(K3Error::TensorBoundsError {
+                tensor_name: "safetensors_index".to_owned(),
+                offset: 0,
+                byte_len: 0,
+                buffer_len: json.len(),
+                reason: "SafeTensors index weight_map must not be empty".to_owned(),
+            });
+        }
+
+        let mut shard_set = std::collections::BTreeSet::new();
+        for (tensor_name, shard_name) in &raw.weight_map.0 {
+            validate_shard_filename(tensor_name, shard_name)?;
+            shard_set.insert(shard_name.clone());
+        }
+
+        Ok(Self {
+            metadata: raw.metadata,
+            weight_map: raw.weight_map.0,
+            shards: shard_set.into_iter().collect(),
+        })
+    }
+
+    /// Returns the optional declared `metadata.total_size` in bytes.
+    #[must_use]
+    pub const fn total_size_bytes(&self) -> Option<u64> {
+        self.metadata.total_size
+    }
+
+    /// Returns the validated tensor-to-shard mapping.
+    #[must_use]
+    pub const fn weight_map(&self) -> &BTreeMap<String, String> {
+        &self.weight_map
+    }
+
+    /// Returns the sorted, deduplicated list of referenced shard filenames.
+    #[must_use]
+    pub fn shards(&self) -> &[String] {
+        &self.shards
+    }
+
+    /// Resolves the shard filename owning `tensor_name`, if indexed.
+    #[must_use]
+    pub fn shard_for_tensor(&self, tensor_name: &str) -> Option<&str> {
+        self.weight_map.get(tensor_name).map(String::as_str)
+    }
+
+    /// Returns the number of indexed tensors.
+    #[must_use]
+    pub fn tensor_count(&self) -> usize {
+        self.weight_map.len()
+    }
+
+    /// Returns the number of distinct referenced shard files.
+    #[must_use]
+    pub fn shard_count(&self) -> usize {
+        self.shards.len()
+    }
+
+    /// Validates that every shard file exists inside `dir` as a regular non-symlink file.
+    ///
+    /// # Errors
+    /// Returns [`K3Error::TensorBoundsError`] if any shard is missing, is a symlink, or is not a
+    /// regular file.
+    pub fn validate_shard_dir(&self, dir: &std::path::Path) -> Result<(), K3Error> {
+        for shard in &self.shards {
+            let path = dir.join(shard);
+            let meta =
+                std::fs::symlink_metadata(&path).map_err(|err| K3Error::TensorBoundsError {
+                    tensor_name: shard.clone(),
+                    offset: 0,
+                    byte_len: 0,
+                    buffer_len: 0,
+                    reason: format!("missing or unreadable shard '{shard}': {err}"),
+                })?;
+            if meta.file_type().is_symlink() {
+                return Err(K3Error::TensorBoundsError {
+                    tensor_name: shard.clone(),
+                    offset: 0,
+                    byte_len: 0,
+                    buffer_len: 0,
+                    reason: format!("symlink shard '{shard}' is forbidden"),
+                });
+            }
+            if !meta.file_type().is_file() {
+                return Err(K3Error::TensorBoundsError {
+                    tensor_name: shard.clone(),
+                    offset: 0,
+                    byte_len: 0,
+                    buffer_len: 0,
+                    reason: format!("shard '{shard}' must be a regular file"),
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Validates that `shard_name` is strictly a relative single-directory filename.
+fn validate_shard_filename(tensor_name: &str, shard_name: &str) -> Result<(), K3Error> {
+    let invalid = shard_name.is_empty()
+        || shard_name == "."
+        || shard_name == ".."
+        || shard_name.contains("..")
+        || shard_name.contains('/')
+        || shard_name.contains('\\')
+        || shard_name.contains('\0')
+        || shard_name.chars().any(char::is_control);
+    if invalid {
+        return Err(K3Error::TensorBoundsError {
+            tensor_name: tensor_name.to_owned(),
+            offset: 0,
+            byte_len: 0,
+            buffer_len: 0,
+            reason: format!("unsafe or invalid shard filename '{shard_name}'"),
+        });
+    }
+    Ok(())
+}
+
+/// Unified zero-copy [`ModelWeights`] container spanning a validated [`ShardedSafeTensorsIndex`]
+/// and its backing [`SafeTensorsFile`] shards.
+#[derive(Debug, Clone)]
+pub struct ShardedSafeTensors<'a> {
+    index: ShardedSafeTensorsIndex,
+    shards: BTreeMap<String, SafeTensorsFile<'a>>,
+    total_weight_bytes: usize,
+}
+
+impl<'a> ShardedSafeTensors<'a> {
+    /// Parses an index JSON payload and shard byte buffers, rejecting duplicate shard names,
+    /// missing shards, duplicate tensor keys across shards, and mismatched `total_size`.
+    ///
+    /// # Errors
+    /// Returns [`K3Error::TensorBoundsError`] or [`K3Error::CapabilityMismatch`] on validation
+    /// failure.
+    pub fn from_bytes_by_name(
+        index_bytes: &[u8],
+        shard_buffers: &[(&str, &'a [u8])],
+    ) -> Result<Self, K3Error> {
+        let index = ShardedSafeTensorsIndex::from_json_bytes(index_bytes)?;
+        let mut shards = BTreeMap::new();
+        for &(name, data) in shard_buffers {
+            validate_shard_filename("shard", name)?;
+            let parsed = SafeTensorsFile::from_bytes(data)?;
+            if shards.insert(name.to_owned(), parsed).is_some() {
+                return Err(K3Error::TensorBoundsError {
+                    tensor_name: name.to_owned(),
+                    offset: 0,
+                    byte_len: 0,
+                    buffer_len: 0,
+                    reason: format!("duplicate shard '{name}' provided"),
+                });
+            }
+        }
+        Self::new(index, shards)
+    }
+
+    /// Combines a parsed [`ShardedSafeTensorsIndex`] with pre-parsed [`SafeTensorsFile`] shards.
+    ///
+    /// # Errors
+    /// Returns [`K3Error::TensorBoundsError`] on missing shards, missing mapped tensors,
+    /// overlapping tensor definitions across shards, checked `usize` overflow, or mismatched
+    /// `metadata.total_size`.
+    pub fn new(
+        index: ShardedSafeTensorsIndex,
+        shards: BTreeMap<String, SafeTensorsFile<'a>>,
+    ) -> Result<Self, K3Error> {
+        for shard_name in index.shards() {
+            if !shards.contains_key(shard_name) {
+                return Err(K3Error::TensorBoundsError {
+                    tensor_name: shard_name.clone(),
+                    offset: 0,
+                    byte_len: 0,
+                    buffer_len: 0,
+                    reason: format!("referenced shard '{shard_name}' is missing"),
+                });
+            }
+        }
+
+        let mut total_weight_bytes = 0_usize;
+        let mut seen_tensors = std::collections::BTreeSet::new();
+        for (shard_name, file) in &shards {
+            for desc in file.tensors() {
+                if !seen_tensors.insert(desc.name()) {
+                    return Err(K3Error::TensorBoundsError {
+                        tensor_name: desc.name().to_owned(),
+                        offset: 0,
+                        byte_len: desc.byte_len(),
+                        buffer_len: file.as_bytes().len(),
+                        reason: format!(
+                            "duplicate tensor '{}' across shards (re-declared in '{shard_name}')",
+                            desc.name()
+                        ),
+                    });
+                }
+            }
+            total_weight_bytes = total_weight_bytes
+                .checked_add(file.total_weight_bytes())
+                .ok_or_else(|| K3Error::TensorBoundsError {
+                    tensor_name: shard_name.clone(),
+                    offset: 0,
+                    byte_len: usize::MAX,
+                    buffer_len: 0,
+                    reason: "sharded SafeTensors total_weight_bytes overflowed usize".to_owned(),
+                })?;
+        }
+
+        for (tensor_name, shard_name) in index.weight_map() {
+            let shard = &shards[shard_name];
+            if !shard.contains_tensor(tensor_name) {
+                return Err(K3Error::TensorBoundsError {
+                    tensor_name: tensor_name.clone(),
+                    offset: 0,
+                    byte_len: 0,
+                    buffer_len: shard.as_bytes().len(),
+                    reason: format!(
+                        "tensor '{tensor_name}' listed in weight_map is missing from shard '{shard_name}'"
+                    ),
+                });
+            }
+        }
+
+        if let Some(expected_total) = index.total_size_bytes()
+            && expected_total != (total_weight_bytes as u64)
+        {
+            return Err(K3Error::TensorBoundsError {
+                tensor_name: "safetensors_index".to_owned(),
+                offset: 0,
+                byte_len: total_weight_bytes,
+                buffer_len: usize::try_from(expected_total).unwrap_or(usize::MAX),
+                reason: format!(
+                    "index metadata.total_size ({expected_total}) does not match summed shard weight bytes ({total_weight_bytes})"
+                ),
+            });
+        }
+
+        Ok(Self {
+            index,
+            shards,
+            total_weight_bytes,
+        })
+    }
+
+    /// Returns the underlying validated [`ShardedSafeTensorsIndex`].
+    #[must_use]
+    pub const fn index(&self) -> &ShardedSafeTensorsIndex {
+        &self.index
+    }
+}
+
+impl ModelWeights for ShardedSafeTensors<'_> {
+    fn tensor(&self, name: &str) -> Result<TensorView<'_>, K3Error> {
+        let shard_name =
+            self.index
+                .shard_for_tensor(name)
+                .ok_or_else(|| K3Error::TensorBoundsError {
+                    tensor_name: name.to_owned(),
+                    offset: 0,
+                    byte_len: 0,
+                    buffer_len: 0,
+                    reason: format!("tensor '{name}' not found in sharded SafeTensors weight_map"),
+                })?;
+        let shard = self
+            .shards
+            .get(shard_name)
+            .ok_or_else(|| K3Error::TensorBoundsError {
+                tensor_name: name.to_owned(),
+                offset: 0,
+                byte_len: 0,
+                buffer_len: 0,
+                reason: format!("shard '{shard_name}' not loaded"),
+            })?;
+        shard.tensor(name)
+    }
+
+    fn contains_tensor(&self, name: &str) -> bool {
+        self.index.shard_for_tensor(name).is_some()
+    }
+
+    fn tensor_count(&self) -> usize {
+        self.index.tensor_count()
+    }
+
+    fn total_weight_bytes(&self) -> usize {
+        self.total_weight_bytes
+    }
+}

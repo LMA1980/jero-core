@@ -531,6 +531,18 @@ pub struct ExecutionContext<'a> {
     audio_dims: Option<(usize, usize)>,
     cross_attn_kv: Option<CrossAttnKvBuffer<'a>>,
     cross_attn_kv_dims: Option<(usize, usize)>,
+    audio_waveform: Option<crate::multimodal::AudioWaveformBuffer<'a>>,
+    rvq_codebook: Option<crate::multimodal::RvqCodebookSlot<'a>>,
+    denoising_schedule: Option<crate::multimodal::DenoisingStepSchedule>,
+    latent_2d: Option<crate::multimodal::LatentTensor2d<'a>>,
+    latent_3d: Option<crate::multimodal::LatentTensor3d<'a>>,
+    triplane_mesh_3d: Option<crate::multimodal::TriplaneMesh3dSlot<'a>>,
+    svg_grammar: Option<crate::multimodal::SvgGrammarConstraint>,
+    depth_map: Option<crate::spatial::DepthMapBuffer<'a>>,
+    segmentation_prompt: Option<crate::spatial::SegmentationMaskPrompt<'a>>,
+    token_class_logits: Option<crate::spatial::TokenClassLogits<'a>>,
+    sparse_graph: Option<crate::spatial::SparseGraphView<'a>>,
+    pde_grid: Option<crate::spatial::PdeGridTensor<'a>>,
 }
 
 impl<'a> ExecutionContext<'a> {
@@ -575,6 +587,18 @@ impl<'a> ExecutionContext<'a> {
             audio_dims: None,
             cross_attn_kv: None,
             cross_attn_kv_dims: None,
+            audio_waveform: None,
+            rvq_codebook: None,
+            denoising_schedule: None,
+            latent_2d: None,
+            latent_3d: None,
+            triplane_mesh_3d: None,
+            svg_grammar: None,
+            depth_map: None,
+            segmentation_prompt: None,
+            token_class_logits: None,
+            sparse_graph: None,
+            pde_grid: None,
         })
     }
 
@@ -663,6 +687,18 @@ impl<'a> ExecutionContext<'a> {
             audio_dims: None,
             cross_attn_kv: None,
             cross_attn_kv_dims: None,
+            audio_waveform: None,
+            rvq_codebook: None,
+            denoising_schedule: None,
+            latent_2d: None,
+            latent_3d: None,
+            triplane_mesh_3d: None,
+            svg_grammar: None,
+            depth_map: None,
+            segmentation_prompt: None,
+            token_class_logits: None,
+            sparse_graph: None,
+            pde_grid: None,
         })
     }
 
@@ -972,6 +1008,214 @@ impl<'a> ExecutionContext<'a> {
     #[must_use]
     pub const fn cross_attn_kv_dims(&self) -> Option<(usize, usize)> {
         self.cross_attn_kv_dims
+    }
+
+    /// Attaches a validated [`crate::AudioWaveformBuffer`] for generative audio pipelines.
+    #[must_use]
+    pub fn with_audio_waveform(
+        mut self,
+        waveform: crate::multimodal::AudioWaveformBuffer<'a>,
+    ) -> Self {
+        self.audio_waveform = Some(waveform);
+        self
+    }
+
+    /// Returns an immutable reference to the attached audio waveform buffer, if any.
+    #[must_use]
+    pub const fn audio_waveform(&self) -> Option<&crate::multimodal::AudioWaveformBuffer<'a>> {
+        self.audio_waveform.as_ref()
+    }
+
+    /// Returns a mutable reference to the attached audio waveform buffer, if any.
+    pub const fn audio_waveform_mut(
+        &mut self,
+    ) -> Option<&mut crate::multimodal::AudioWaveformBuffer<'a>> {
+        self.audio_waveform.as_mut()
+    }
+
+    /// Attaches a validated [`crate::RvqCodebookSlot`] for neural codec pipelines.
+    #[must_use]
+    pub fn with_rvq_codebook(mut self, slot: crate::multimodal::RvqCodebookSlot<'a>) -> Self {
+        self.rvq_codebook = Some(slot);
+        self
+    }
+
+    /// Returns an immutable reference to the attached RVQ codebook grid, if any.
+    #[must_use]
+    pub const fn rvq_codebook(&self) -> Option<&crate::multimodal::RvqCodebookSlot<'a>> {
+        self.rvq_codebook.as_ref()
+    }
+
+    /// Returns a mutable reference to the attached RVQ codebook grid, if any.
+    pub const fn rvq_codebook_mut(
+        &mut self,
+    ) -> Option<&mut crate::multimodal::RvqCodebookSlot<'a>> {
+        self.rvq_codebook.as_mut()
+    }
+
+    /// Attaches a validated [`crate::DenoisingStepSchedule`] for diffusion/flow recipes.
+    ///
+    /// # Errors
+    /// Returns [`K3Error::TensorBoundsError`] if the schedule fails validation.
+    pub fn with_denoising_schedule(
+        mut self,
+        schedule: crate::multimodal::DenoisingStepSchedule,
+    ) -> Result<Self, K3Error> {
+        schedule.validate()?;
+        self.denoising_schedule = Some(schedule);
+        Ok(self)
+    }
+
+    /// Returns the attached denoising step schedule, if any.
+    #[must_use]
+    pub const fn denoising_schedule(&self) -> Option<crate::multimodal::DenoisingStepSchedule> {
+        self.denoising_schedule
+    }
+
+    /// Attaches a validated 2D diffusion latent view.
+    #[must_use]
+    pub fn with_latent_2d(mut self, latent: crate::multimodal::LatentTensor2d<'a>) -> Self {
+        self.latent_2d = Some(latent);
+        self
+    }
+
+    /// Returns an immutable reference to the attached 2D latent tensor, if any.
+    #[must_use]
+    pub const fn latent_2d(&self) -> Option<&crate::multimodal::LatentTensor2d<'a>> {
+        self.latent_2d.as_ref()
+    }
+
+    /// Returns a mutable reference to the attached 2D latent tensor, if any.
+    pub const fn latent_2d_mut(&mut self) -> Option<&mut crate::multimodal::LatentTensor2d<'a>> {
+        self.latent_2d.as_mut()
+    }
+
+    /// Attaches a validated 3D video/volumetric diffusion latent view.
+    #[must_use]
+    pub fn with_latent_3d(mut self, latent: crate::multimodal::LatentTensor3d<'a>) -> Self {
+        self.latent_3d = Some(latent);
+        self
+    }
+
+    /// Returns an immutable reference to the attached 3D latent tensor, if any.
+    #[must_use]
+    pub const fn latent_3d(&self) -> Option<&crate::multimodal::LatentTensor3d<'a>> {
+        self.latent_3d.as_ref()
+    }
+
+    /// Returns a mutable reference to the attached 3D latent tensor, if any.
+    pub const fn latent_3d_mut(&mut self) -> Option<&mut crate::multimodal::LatentTensor3d<'a>> {
+        self.latent_3d.as_mut()
+    }
+
+    /// Attaches a validated [`crate::TriplaneMesh3dSlot`] output buffer.
+    #[must_use]
+    pub fn with_triplane_mesh_3d(
+        mut self,
+        slot: crate::multimodal::TriplaneMesh3dSlot<'a>,
+    ) -> Self {
+        self.triplane_mesh_3d = Some(slot);
+        self
+    }
+
+    /// Returns an immutable reference to the attached 3D triplane/mesh slot, if any.
+    #[must_use]
+    pub const fn triplane_mesh_3d(&self) -> Option<&crate::multimodal::TriplaneMesh3dSlot<'a>> {
+        self.triplane_mesh_3d.as_ref()
+    }
+
+    /// Returns a mutable reference to the attached 3D triplane/mesh slot, if any.
+    pub const fn triplane_mesh_3d_mut(
+        &mut self,
+    ) -> Option<&mut crate::multimodal::TriplaneMesh3dSlot<'a>> {
+        self.triplane_mesh_3d.as_mut()
+    }
+
+    /// Attaches a validated [`crate::SvgGrammarConstraint`].
+    ///
+    /// # Errors
+    /// Returns [`K3Error::CapabilityMismatch`] if the grammar constraint fails validation.
+    pub fn with_svg_grammar(
+        mut self,
+        constraint: crate::multimodal::SvgGrammarConstraint,
+    ) -> Result<Self, K3Error> {
+        constraint.validate()?;
+        self.svg_grammar = Some(constraint);
+        Ok(self)
+    }
+
+    /// Returns the attached SVG grammar constraint, if any.
+    #[must_use]
+    pub const fn svg_grammar(&self) -> Option<&crate::multimodal::SvgGrammarConstraint> {
+        self.svg_grammar.as_ref()
+    }
+
+    /// Attaches a validated [`crate::DepthMapBuffer`].
+    #[must_use]
+    pub fn with_depth_map(mut self, depth: crate::spatial::DepthMapBuffer<'a>) -> Self {
+        self.depth_map = Some(depth);
+        self
+    }
+
+    /// Returns the attached depth map buffer, if any.
+    #[must_use]
+    pub const fn depth_map(&self) -> Option<&crate::spatial::DepthMapBuffer<'a>> {
+        self.depth_map.as_ref()
+    }
+
+    /// Attaches a validated [`crate::SegmentationMaskPrompt`].
+    #[must_use]
+    pub fn with_segmentation_prompt(
+        mut self,
+        prompt: crate::spatial::SegmentationMaskPrompt<'a>,
+    ) -> Self {
+        self.segmentation_prompt = Some(prompt);
+        self
+    }
+
+    /// Returns the attached segmentation mask prompt, if any.
+    #[must_use]
+    pub const fn segmentation_prompt(&self) -> Option<&crate::spatial::SegmentationMaskPrompt<'a>> {
+        self.segmentation_prompt.as_ref()
+    }
+
+    /// Attaches validated [`crate::TokenClassLogits`] for token-level NLP tasks.
+    #[must_use]
+    pub fn with_token_class_logits(mut self, logits: crate::spatial::TokenClassLogits<'a>) -> Self {
+        self.token_class_logits = Some(logits);
+        self
+    }
+
+    /// Returns the attached token classification logits view, if any.
+    #[must_use]
+    pub const fn token_class_logits(&self) -> Option<&crate::spatial::TokenClassLogits<'a>> {
+        self.token_class_logits.as_ref()
+    }
+
+    /// Attaches a validated CSR/COO [`crate::SparseGraphView`].
+    #[must_use]
+    pub fn with_sparse_graph(mut self, graph: crate::spatial::SparseGraphView<'a>) -> Self {
+        self.sparse_graph = Some(graph);
+        self
+    }
+
+    /// Returns the attached sparse graph view, if any.
+    #[must_use]
+    pub const fn sparse_graph(&self) -> Option<&crate::spatial::SparseGraphView<'a>> {
+        self.sparse_graph.as_ref()
+    }
+
+    /// Attaches a validated [`crate::PdeGridTensor`].
+    #[must_use]
+    pub fn with_pde_grid(mut self, grid: crate::spatial::PdeGridTensor<'a>) -> Self {
+        self.pde_grid = Some(grid);
+        self
+    }
+
+    /// Returns the attached PDE grid tensor, if any.
+    #[must_use]
+    pub const fn pde_grid(&self) -> Option<&crate::spatial::PdeGridTensor<'a>> {
+        self.pde_grid.as_ref()
     }
 
     /// Returns simultaneous mutable views of the embedding output buffer and optional [`ScratchWorkspace`].

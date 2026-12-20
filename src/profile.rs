@@ -1273,3 +1273,100 @@ mod tests {
         assert!(event_json.contains("\"model_id\":\"qwen2.5-7b\""));
     }
 }
+
+/// Aggregated memory footprint summary for a multi-component composite pipeline.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PipelineMemorySummary {
+    /// Checked sum of all component footprints when held co-resident in memory.
+    pub co_resident_bytes: u64,
+    /// Peak locked footprint across sequential execution stages (unloading non-co-resident stages).
+    pub peak_staged_bytes: u64,
+    /// Per-stage aggregate byte footprint keyed by stage index.
+    pub stage_footprints: BTreeMap<u32, u64>,
+}
+
+impl MemoryFootprintProfile {
+    /// Builds a [`MemoryFootprintProfile`] from a validated [`crate::manifest::PipelineFootprint`].
+    #[must_use]
+    pub fn from_pipeline_footprint(
+        footprint: &crate::manifest::PipelineFootprint,
+        staged: bool,
+    ) -> Self {
+        let total = if staged {
+            footprint.peak_staged_bytes as u64
+        } else {
+            footprint.co_resident_bytes as u64
+        };
+        Self {
+            weight_bytes: total,
+            kv_bytes: 0,
+            total_required_bytes: total,
+            peak_resident_bytes: footprint.co_resident_bytes as u64,
+        }
+    }
+
+    /// Aggregates multiple component [`MemoryFootprintProfile`] entries using checked arithmetic.
+    ///
+    /// # Errors
+    /// Returns [`K3Error::TensorBoundsError`] if any summation overflows `u64`.
+    pub fn aggregate_components(profiles: &[Self]) -> Result<Self, K3Error> {
+        let mut weight_bytes = 0_u64;
+        let mut kv_bytes = 0_u64;
+        let mut total_required_bytes = 0_u64;
+        let mut peak_resident_bytes = 0_u64;
+        for prof in profiles {
+            weight_bytes = weight_bytes
+                .checked_add(prof.weight_bytes)
+                .ok_or_else(profile_overflow_err)?;
+            kv_bytes = kv_bytes
+                .checked_add(prof.kv_bytes)
+                .ok_or_else(profile_overflow_err)?;
+            total_required_bytes = total_required_bytes
+                .checked_add(prof.total_required_bytes)
+                .ok_or_else(profile_overflow_err)?;
+            peak_resident_bytes = peak_resident_bytes
+                .checked_add(prof.peak_resident_bytes)
+                .ok_or_else(profile_overflow_err)?;
+        }
+        Ok(Self {
+            weight_bytes,
+            kv_bytes,
+            total_required_bytes,
+            peak_resident_bytes,
+        })
+    }
+
+    /// Computes both co-resident and peak staged memory summaries across ordered pipeline stages.
+    ///
+    /// # Errors
+    /// Returns [`K3Error::TensorBoundsError`] if any byte summation overflows `u64`.
+    pub fn aggregate_pipeline_stages(stages: &[&[Self]]) -> Result<PipelineMemorySummary, K3Error> {
+        let mut co_resident_bytes = 0_u64;
+        let mut peak_staged_bytes = 0_u64;
+        let mut stage_footprints = BTreeMap::new();
+        for (idx, stage_profiles) in stages.iter().enumerate() {
+            let agg = Self::aggregate_components(stage_profiles)?;
+            co_resident_bytes = co_resident_bytes
+                .checked_add(agg.total_required_bytes)
+                .ok_or_else(profile_overflow_err)?;
+            peak_staged_bytes = peak_staged_bytes.max(agg.total_required_bytes);
+            let stage_id = u32::try_from(idx).map_err(|_| profile_overflow_err())?;
+            stage_footprints.insert(stage_id, agg.total_required_bytes);
+        }
+        Ok(PipelineMemorySummary {
+            co_resident_bytes,
+            peak_staged_bytes,
+            stage_footprints,
+        })
+    }
+}
+
+fn profile_overflow_err() -> K3Error {
+    K3Error::TensorBoundsError {
+        tensor_name: "pipeline_memory_profile".to_owned(),
+        offset: 0,
+        byte_len: usize::MAX,
+        buffer_len: 0,
+        reason: "pipeline memory aggregation overflowed u64".to_owned(),
+    }
+}
