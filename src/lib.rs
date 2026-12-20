@@ -2,17 +2,22 @@
 //! and structured diagnostic errors for the `SpacemiT` K3 AI runtime.
 
 pub mod affinity;
+pub mod cad;
 pub mod coordination;
 pub mod error;
 pub mod gguf;
 pub mod ipc;
 pub mod manifest;
+pub mod multimodal;
 pub mod profile;
+pub mod qoe;
 pub mod recipe;
 pub mod safetensors;
 pub mod sampling;
 pub mod scratch;
+pub mod spatial;
 pub mod tensor;
+pub mod verticals;
 
 pub use affinity::{
     A100_CLUSTER_MASK, A100_DEFAULT_MAX_COMPUTE_THREADS, ActiveControlRotator,
@@ -20,6 +25,11 @@ pub use affinity::{
     DEFAULT_MAX_A100_COMPUTE_CORES, DEFAULT_MAX_X100_COMPUTE_CORES, DEFAULT_SPARE_RECOVERY_MASK,
     DEFAULT_X100_COMPUTE_CAP_MASK, DEFAULT_X100_MAX_COMPUTE_CORES, ResolvedControlCapacity,
     X100_CLUSTER_MASK, X100_DEFAULT_MAX_COMPUTE_THREADS,
+};
+pub use cad::{
+    BrepStepTopologyDescriptor, CadRevisionLink, CustomizerParam, CustomizerParamKind,
+    HingeAngleCheck, MAX_CAD_IDENTIFIER_LEN, OpenScadCustomizerSpec, PcbDrcFinding, PcbDrcSeverity,
+    PrintMaterial, PrintabilityDfmReport, VolumetricStlDiff,
 };
 pub use coordination::CoordinationProfile;
 pub use error::K3Error;
@@ -35,28 +45,58 @@ pub use ipc::{
     FEATURE_DTYPE_I8, FEATURE_DTYPE_I32, FeatureDtype, FeatureInputSlotHeader, IpcError,
     IpcMessage, KV_DTYPE_F16, KV_DTYPE_F32, KV_DTYPE_Q8_0, KV_Q8_0_BLOCK_BYTES,
     KV_Q8_0_BLOCK_ELEMENTS, KvBlockMeta, KvBlockTag, KvDtype, OutputSlabHeader,
-    RecurrentStateSlotHeader, SharedMemoryArena, StatusCode, TokenInputSlotHeader,
+    PDE_GRID_SLOT_MAGIC, PdeGridSlotHeader, RecurrentStateSlotHeader, SPARSE_GRAPH_SLOT_MAGIC,
+    SharedMemoryArena, SparseGraphSlotHeader, StatusCode, TokenInputSlotHeader,
     decode_feature_payload_to_f32, estimate_recurrent_state_bytes, f16_bits_to_f32,
     read_feature_slot_from_slice, validate_feature_payload, write_feature_slot_to_slice,
 };
-pub use manifest::ModelManifest;
+pub use manifest::{
+    ComponentRole, MAX_PIPELINE_MANIFEST_BYTES, ModelManifest, PipelineComponent,
+    PipelineFootprint, PipelineManifest,
+};
+pub use multimodal::{
+    AudioWaveformBuffer, DEFAULT_SAFE_SVG_ATTRIBUTES, DEFAULT_SAFE_SVG_ELEMENTS,
+    DenoisingStepSchedule, LatentTensor2d, LatentTensor3d, MAX_AUDIO_SAMPLES, MAX_LATENT_ELEMENTS,
+    MAX_MESH_FACES, MAX_MESH_VERTICES, MAX_RVQ_GRID_ELEMENTS, MAX_SVG_ALLOWLIST_ENTRIES,
+    MAX_TRIPLANE_ELEMENTS, MeshExportFormat, RvqCodebookSlot, SvgGrammarConstraint,
+    TriplaneMesh3dSlot,
+};
 pub use profile::{
     CONSERVATIVE_DEFAULT_A100_CORES, CONSERVATIVE_DEFAULT_N_CTX, CONSERVATIVE_DEFAULT_X100_CORES,
     CONSERVATIVE_TUNING_ADVISORY, CONSTRAINED_TEST_N_CTX, ClusterPlacement, ComputePool,
     CoreAllocation, CostProfile, ExecutionCost, MemoryFootprintProfile, ModelEntry, ModelIdentity,
-    ModelListResponse, ModelLoadAuditEvent, ModelProfile, PriorityClass, ProfileStatus,
-    QuantizationInfo, TuningAdvisory, TuningProfile,
+    ModelListResponse, ModelLoadAuditEvent, ModelProfile, PipelineMemorySummary, PriorityClass,
+    ProfileStatus, QuantizationInfo, TuningAdvisory, TuningProfile,
+};
+pub use qoe::{
+    AccessibilityRuleKind, AccessibilitySeverity, CalibratedPreferenceScore,
+    MAX_NEXT_EDIT_PATCH_BYTES, MetricDirection, NextEditPatch, PerceptualMetricKind, QoeScorecard,
+    SpoilerBoundary, UiAccessibilityFinding, is_valid_sha256_hex,
 };
 pub use recipe::{
     ArchRecipe, EmbeddingPooling, ExecutionContext, KvCacheView, KvGeometry,
     sanitize_and_normalize_features,
 };
-pub use safetensors::{MAX_SAFETENSORS_HEADER_BYTES, SafeTensorsFile};
+pub use safetensors::{
+    MAX_SAFETENSORS_HEADER_BYTES, MAX_SAFETENSORS_INDEX_BYTES, SafeTensorsFile,
+    SafeTensorsIndexMetadata, ShardedSafeTensors, ShardedSafeTensorsIndex,
+};
 pub use sampling::{SamplingParams, StopCriteria, StopReason, TokenSampler};
 pub use scratch::{
     SCRATCH_ALIGNMENT, ScratchCheckpoint, ScratchElement, ScratchScope, ScratchWorkspace,
 };
+pub use spatial::{
+    DepthMapBuffer, DetectionBox, MAX_PDE_GRID_ELEMENTS, MAX_SPARSE_GRAPH_ELEMENTS, OcrSpan,
+    PdeGridTensor, SegmentationMaskPrompt, SparseGraphFormat, SparseGraphView, TokenClassLogits,
+};
 pub use tensor::{BlockQ5_K, ModelWeights, QuantType, TensorShape, TensorView};
+pub use verticals::{
+    BLENDSHAPE_CHANNEL_COUNT, BiosignalKind, CombinatorialProblemKind, CombinatorialProblemSpec,
+    ConformalPredictionInterval, HAND_JOINT_COUNT, MediaProvenanceEnvelope,
+    MultiLeadBiosignalFrame, MultispectralGeoTile, QUATERNION_NORM_TOLERANCE, Se3Pose,
+    Se3TrajectoryChunk, Se3TrajectoryStep, SkeletalBlendshapeFrame, VolumetricMedicalTensor,
+    VolumetricModality, WatermarkScheme,
+};
 
 #[cfg(test)]
 mod tests {

@@ -14,10 +14,11 @@ pub use layout::{
     ARENA_MAGIC, ARENA_MAGIC_BYTES, ARENA_VERSION, ArenaHeader, BLOCK_SIZE_TOKENS,
     CACHELINE_ALIGNMENT, FeatureDtype, FeatureInputSlotHeader, KV_Q8_0_BLOCK_BYTES,
     KV_Q8_0_BLOCK_ELEMENTS, KvBlockMeta, KvBlockTag, KvDtype, OutputSlabHeader,
-    RecurrentStateSlotHeader, SLAB_STATUS_IDLE, SLAB_STATUS_READ, SLAB_STATUS_WRITTEN, TAG_FREE,
-    TAG_PERSIST, TAG_PURGE, TAG_VOLATILE, TokenInputSlotHeader, decode_feature_payload_to_f32,
-    estimate_recurrent_state_bytes, f16_bits_to_f32, read_feature_slot_from_slice,
-    validate_feature_payload, write_feature_slot_to_slice,
+    PDE_GRID_SLOT_MAGIC, PdeGridSlotHeader, RecurrentStateSlotHeader, SLAB_STATUS_IDLE,
+    SLAB_STATUS_READ, SLAB_STATUS_WRITTEN, SPARSE_GRAPH_SLOT_MAGIC, SparseGraphSlotHeader,
+    TAG_FREE, TAG_PERSIST, TAG_PURGE, TAG_VOLATILE, TokenInputSlotHeader,
+    decode_feature_payload_to_f32, estimate_recurrent_state_bytes, f16_bits_to_f32,
+    read_feature_slot_from_slice, validate_feature_payload, write_feature_slot_to_slice,
 };
 pub use protocol::{
     AllocateArenaRequest, AllocateArenaResponse, AttachArenaCommand, DeallocateArenaRequest,

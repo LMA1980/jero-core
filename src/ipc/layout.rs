@@ -1896,3 +1896,304 @@ mod tests {
         ));
     }
 }
+
+/// Magic identifier for [`SparseGraphSlotHeader`] (`b"K3GR"`).
+pub const SPARSE_GRAPH_SLOT_MAGIC: u32 = 0x4B33_4752;
+
+/// Magic identifier for [`PdeGridSlotHeader`] (`b"K3PD"`).
+pub const PDE_GRID_SLOT_MAGIC: u32 = 0x4B33_5044;
+
+/// Compact 64-byte `#[repr(C)]` IPC framing descriptor for CSR/COO sparse graphs respecting
+/// [`FeatureDtype`] alignment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable)]
+#[repr(C)]
+pub struct SparseGraphSlotHeader {
+    /// Must equal [`SPARSE_GRAPH_SLOT_MAGIC`].
+    pub magic: u32,
+    /// Encoding format (`0 = CSR`, `1 = COO`).
+    pub format: u8,
+    /// Node/edge feature dtype tag matching [`FeatureDtype`].
+    pub dtype: u8,
+    /// Reserved alignment padding bytes (must be zero).
+    pad0: [u8; 2],
+    /// Number of nodes (`> 0`).
+    pub num_nodes: u32,
+    /// Number of edges.
+    pub num_edges: u32,
+    /// Per-node feature width (`> 0`).
+    pub node_feature_dim: u32,
+    /// Per-edge feature width (`0` when no edge features are attached).
+    pub edge_feature_dim: u32,
+    /// Total byte length of the serialized graph payload following this header.
+    pub payload_bytes: u64,
+    /// Reserved trailing padding to maintain 64-byte cacheline alignment.
+    reserved: [u8; 32],
+}
+
+impl SparseGraphSlotHeader {
+    /// Constructs a validated [`SparseGraphSlotHeader`] for a CSR or COO graph payload.
+    ///
+    /// # Errors
+    /// Returns [`K3Error::TensorBoundsError`] if `format > 1`, `num_nodes == 0`,
+    /// `node_feature_dim == 0`, or payload byte calculation overflows `u64`.
+    pub fn new(
+        format: u8,
+        dtype: FeatureDtype,
+        num_nodes: u32,
+        num_edges: u32,
+        node_feature_dim: u32,
+        edge_feature_dim: u32,
+    ) -> Result<Self, K3Error> {
+        let header = Self {
+            magic: SPARSE_GRAPH_SLOT_MAGIC,
+            format,
+            dtype: dtype.as_u8(),
+            pad0: [0; 2],
+            num_nodes,
+            num_edges,
+            node_feature_dim,
+            edge_feature_dim,
+            payload_bytes: Self::compute_payload_bytes(
+                format,
+                dtype,
+                num_nodes,
+                num_edges,
+                node_feature_dim,
+                edge_feature_dim,
+            )?,
+            reserved: [0; 32],
+        };
+        header.validate()?;
+        Ok(header)
+    }
+
+    fn compute_payload_bytes(
+        format: u8,
+        dtype: FeatureDtype,
+        num_nodes: u32,
+        num_edges: u32,
+        node_feature_dim: u32,
+        edge_feature_dim: u32,
+    ) -> Result<u64, K3Error> {
+        let idx_bytes = match format {
+            0 => (u64::from(num_nodes) + 1)
+                .checked_add(u64::from(num_edges))
+                .and_then(|c| c.checked_mul(4)),
+            1 => u64::from(num_edges).checked_mul(8),
+            _ => None,
+        }
+        .ok_or_else(|| K3Error::TensorBoundsError {
+            tensor_name: "sparse_graph_header".to_owned(),
+            offset: 0,
+            byte_len: 0,
+            buffer_len: 0,
+            reason: format!("invalid sparse graph format tag {format} or index overflow"),
+        })?;
+        let elem_bytes = dtype.element_bytes() as u64;
+        let node_bytes = u64::from(num_nodes)
+            .checked_mul(u64::from(node_feature_dim))
+            .and_then(|n| n.checked_mul(elem_bytes))
+            .ok_or_else(|| K3Error::TensorBoundsError {
+                tensor_name: "sparse_graph_header".to_owned(),
+                offset: 0,
+                byte_len: 0,
+                buffer_len: 0,
+                reason: "node feature byte size overflowed u64".to_owned(),
+            })?;
+        let edge_bytes = u64::from(num_edges)
+            .checked_mul(u64::from(edge_feature_dim))
+            .and_then(|n| n.checked_mul(elem_bytes))
+            .ok_or_else(|| K3Error::TensorBoundsError {
+                tensor_name: "sparse_graph_header".to_owned(),
+                offset: 0,
+                byte_len: 0,
+                buffer_len: 0,
+                reason: "edge feature byte size overflowed u64".to_owned(),
+            })?;
+        idx_bytes
+            .checked_add(node_bytes)
+            .and_then(|t| t.checked_add(edge_bytes))
+            .ok_or_else(|| K3Error::TensorBoundsError {
+                tensor_name: "sparse_graph_header".to_owned(),
+                offset: 0,
+                byte_len: 0,
+                buffer_len: 0,
+                reason: "sparse graph payload size overflowed u64".to_owned(),
+            })
+    }
+
+    /// Validates magic, format, dtype alignment, and exact payload byte length.
+    ///
+    /// # Errors
+    /// Returns [`K3Error::TensorBoundsError`] if any header invariant fails.
+    pub fn validate(&self) -> Result<(), K3Error> {
+        if self.magic != SPARSE_GRAPH_SLOT_MAGIC {
+            return Err(K3Error::TensorBoundsError {
+                tensor_name: "sparse_graph_header".to_owned(),
+                offset: 0,
+                byte_len: 0,
+                buffer_len: size_of::<Self>(),
+                reason: format!("invalid SparseGraphSlotHeader magic {:#010x}", self.magic),
+            });
+        }
+        if self.num_nodes == 0 || self.node_feature_dim == 0 {
+            return Err(K3Error::TensorBoundsError {
+                tensor_name: "sparse_graph_header".to_owned(),
+                offset: 0,
+                byte_len: 0,
+                buffer_len: size_of::<Self>(),
+                reason: "num_nodes and node_feature_dim must be non-zero".to_owned(),
+            });
+        }
+        let dtype = FeatureDtype::from_u8(self.dtype)?;
+        let expected = Self::compute_payload_bytes(
+            self.format,
+            dtype,
+            self.num_nodes,
+            self.num_edges,
+            self.node_feature_dim,
+            self.edge_feature_dim,
+        )?;
+        if self.payload_bytes != expected {
+            return Err(K3Error::TensorBoundsError {
+                tensor_name: "sparse_graph_header".to_owned(),
+                offset: 0,
+                byte_len: 0,
+                buffer_len: size_of::<Self>(),
+                reason: format!(
+                    "payload_bytes {} does not match expected {expected}",
+                    self.payload_bytes
+                ),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Compact 64-byte `#[repr(C)]` IPC framing descriptor for [`crate::PdeGridTensor`] respecting
+/// [`FeatureDtype`] alignment.
+#[derive(Debug, Clone, Copy, PartialEq, FromBytes, IntoBytes, KnownLayout, Immutable)]
+#[repr(C)]
+pub struct PdeGridSlotHeader {
+    /// Must equal [`PDE_GRID_SLOT_MAGIC`].
+    pub magic: u32,
+    /// Field tensor element dtype tag matching [`FeatureDtype`].
+    pub dtype: u8,
+    /// Reserved alignment padding bytes (must be zero).
+    pad0: [u8; 3],
+    /// Grid dimensions `[nx, ny, nz]`.
+    pub axis_dims: [u32; 3],
+    /// Channel count (`> 0`).
+    pub channels: u32,
+    /// Spatial step sizes `[dx, dy, dz]`.
+    pub dx: [f32; 3],
+    /// Time step size `dt`.
+    pub dt: f32,
+    /// Exact byte size of the serialized grid payload.
+    pub payload_bytes: u64,
+    /// Reserved trailing padding to maintain 64-byte cacheline alignment.
+    reserved: [u8; 16],
+}
+
+impl PdeGridSlotHeader {
+    /// Constructs a validated [`PdeGridSlotHeader`].
+    ///
+    /// # Errors
+    /// Returns [`K3Error::TensorBoundsError`] on invalid dims, non-finite spacing, or overflow.
+    pub fn new(
+        dtype: FeatureDtype,
+        axis_dims: [u32; 3],
+        channels: u32,
+        dx: [f32; 3],
+        dt: f32,
+    ) -> Result<Self, K3Error> {
+        let payload_bytes = Self::compute_payload_bytes(dtype, axis_dims, channels)?;
+        let header = Self {
+            magic: PDE_GRID_SLOT_MAGIC,
+            dtype: dtype.as_u8(),
+            pad0: [0; 3],
+            axis_dims,
+            channels,
+            dx,
+            dt,
+            payload_bytes,
+            reserved: [0; 16],
+        };
+        header.validate()?;
+        Ok(header)
+    }
+
+    fn compute_payload_bytes(
+        dtype: FeatureDtype,
+        axis_dims: [u32; 3],
+        channels: u32,
+    ) -> Result<u64, K3Error> {
+        if channels == 0 || axis_dims.contains(&0) {
+            return Err(K3Error::TensorBoundsError {
+                tensor_name: "pde_grid_header".to_owned(),
+                offset: 0,
+                byte_len: 0,
+                buffer_len: size_of::<Self>(),
+                reason: "PDE grid channels and axis_dims must all be non-zero".to_owned(),
+            });
+        }
+        u64::from(channels)
+            .checked_mul(u64::from(axis_dims[0]))
+            .and_then(|v| v.checked_mul(u64::from(axis_dims[1])))
+            .and_then(|v| v.checked_mul(u64::from(axis_dims[2])))
+            .and_then(|v| v.checked_mul(dtype.element_bytes() as u64))
+            .ok_or_else(|| K3Error::TensorBoundsError {
+                tensor_name: "pde_grid_header".to_owned(),
+                offset: 0,
+                byte_len: 0,
+                buffer_len: size_of::<Self>(),
+                reason: "PDE grid payload_bytes overflowed u64".to_owned(),
+            })
+    }
+
+    /// Validates magic, dtype, finite step sizes, and exact payload byte length.
+    ///
+    /// # Errors
+    /// Returns [`K3Error::TensorBoundsError`] if any header invariant fails.
+    pub fn validate(&self) -> Result<(), K3Error> {
+        if self.magic != PDE_GRID_SLOT_MAGIC {
+            return Err(K3Error::TensorBoundsError {
+                tensor_name: "pde_grid_header".to_owned(),
+                offset: 0,
+                byte_len: 0,
+                buffer_len: size_of::<Self>(),
+                reason: format!("invalid PdeGridSlotHeader magic {:#010x}", self.magic),
+            });
+        }
+        let dtype = FeatureDtype::from_u8(self.dtype)?;
+        if !(self.dx.iter().all(|v| v.is_finite() && *v > 0.0)
+            && self.dt.is_finite()
+            && self.dt >= 0.0)
+        {
+            return Err(K3Error::TensorBoundsError {
+                tensor_name: "pde_grid_header".to_owned(),
+                offset: 0,
+                byte_len: 0,
+                buffer_len: size_of::<Self>(),
+                reason: "dx must be finite > 0.0 and dt must be finite >= 0.0".to_owned(),
+            });
+        }
+        let expected = Self::compute_payload_bytes(dtype, self.axis_dims, self.channels)?;
+        if self.payload_bytes != expected {
+            return Err(K3Error::TensorBoundsError {
+                tensor_name: "pde_grid_header".to_owned(),
+                offset: 0,
+                byte_len: 0,
+                buffer_len: size_of::<Self>(),
+                reason: format!(
+                    "payload_bytes {} does not match expected {expected}",
+                    self.payload_bytes
+                ),
+            });
+        }
+        Ok(())
+    }
+}
+
+const _: () = assert!(size_of::<SparseGraphSlotHeader>() == CACHELINE_ALIGNMENT);
+const _: () = assert!(size_of::<PdeGridSlotHeader>() == CACHELINE_ALIGNMENT);
