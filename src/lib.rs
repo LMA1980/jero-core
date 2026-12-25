@@ -15,6 +15,7 @@ pub mod recipe;
 pub mod safetensors;
 pub mod sampling;
 pub mod scratch;
+pub mod sharded;
 pub mod spatial;
 pub mod tensor;
 pub mod verticals;
@@ -85,11 +86,18 @@ pub use sampling::{SamplingParams, StopCriteria, StopReason, TokenSampler};
 pub use scratch::{
     SCRATCH_ALIGNMENT, ScratchCheckpoint, ScratchElement, ScratchScope, ScratchWorkspace,
 };
+pub use sharded::{
+    MAX_MODEL_SHARDS, ShardTensorLocation, ShardedModelContainer, SplitGguf,
+    parse_split_gguf_filename,
+};
 pub use spatial::{
     DepthMapBuffer, DetectionBox, MAX_PDE_GRID_ELEMENTS, MAX_SPARSE_GRAPH_ELEMENTS, OcrSpan,
     PdeGridTensor, SegmentationMaskPrompt, SparseGraphFormat, SparseGraphView, TokenClassLogits,
 };
-pub use tensor::{BlockQ5_K, ModelWeights, QuantType, TensorShape, TensorView};
+pub use tensor::{
+    BlockQ5_K, ModelWeights, QuantType, TensorShape, TensorView, decode_mxfp8_block,
+    decode_nvfp4_block, e8m0_to_f32, fp4_e2m1_to_f32, fp8_e4m3_to_f32,
+};
 pub use verticals::{
     BLENDSHAPE_CHANNEL_COUNT, BiosignalKind, CombinatorialProblemKind, CombinatorialProblemSpec,
     ConformalPredictionInterval, HAND_JOINT_COUNT, MediaProvenanceEnvelope,

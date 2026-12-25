@@ -62,6 +62,10 @@ pub enum QuantType {
     I2_S,
     /// OCP Microscaling FP4 (E2M1) in blocks of 32 elements with shared E8M0 exponent (`ggml_type = 39`).
     MXFP4,
+    /// NVIDIA microscaling FP4 (E2M1) in 16-element micro-blocks with 1-byte FP8 E4M3 scale (`ggml_type = 40`).
+    NVFP4,
+    /// OCP Microscaling FP8 (E4M3FN) in 32-element blocks with shared E8M0 exponent (`ggml_type = 41`).
+    MXFP8,
 }
 
 impl QuantType {
@@ -96,6 +100,8 @@ impl QuantType {
             Self::TQ2_0 => "TQ2_0",
             Self::I2_S => "I2_S",
             Self::MXFP4 => "MXFP4",
+            Self::NVFP4 => "NVFP4",
+            Self::MXFP8 => "MXFP8",
         }
     }
 
@@ -130,6 +136,8 @@ impl QuantType {
             35 => Some(Self::TQ2_0),
             36 => Some(Self::I2_S),
             39 => Some(Self::MXFP4),
+            40 => Some(Self::NVFP4),
+            41 => Some(Self::MXFP8),
             _ => None,
         }
     }
@@ -165,6 +173,8 @@ impl QuantType {
             Self::TQ2_0 => 35,
             Self::I2_S => 36,
             Self::MXFP4 => 39,
+            Self::NVFP4 => 40,
+            Self::MXFP8 => 41,
         }
     }
 
@@ -185,6 +195,7 @@ impl QuantType {
     pub const fn block_elements(&self) -> usize {
         match self {
             Self::F32 | Self::F16 | Self::BF16 => 1,
+            Self::NVFP4 => 16,
             Self::Q4_0
             | Self::Q4_1
             | Self::Q5_0
@@ -192,7 +203,8 @@ impl QuantType {
             | Self::Q8_0
             | Self::Q8_1
             | Self::IQ4_NL
-            | Self::MXFP4 => 32,
+            | Self::MXFP4
+            | Self::MXFP8 => 32,
             Self::I2_S => 128,
             Self::Q2_K
             | Self::Q3_K
@@ -245,6 +257,8 @@ impl QuantType {
             Self::TQ1_0 => 54,
             Self::I2_S => 32,
             Self::MXFP4 => 17,
+            Self::NVFP4 => 9,
+            Self::MXFP8 => 33,
         }
     }
 
@@ -264,7 +278,7 @@ impl QuantType {
     #[must_use]
     pub const fn alignment(&self) -> usize {
         match self {
-            Self::MXFP4 => 1,
+            Self::MXFP4 | Self::NVFP4 | Self::MXFP8 => 1,
             Self::F32 | Self::Q8_1 => 4,
             Self::F16
             | Self::BF16
@@ -353,6 +367,83 @@ impl fmt::Display for QuantType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
+}
+
+/// Decodes a 4-bit FP4 (`E2M1`) nibble to IEEE 754 `f32` preserving the sign bit.
+#[must_use]
+pub const fn fp4_e2m1_to_f32(nibble: u8) -> f32 {
+    const LUT: [f32; 8] = [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0];
+    let mag = LUT[(nibble & 0x07) as usize];
+    if (nibble & 0x08) != 0 {
+        f32::from_bits(mag.to_bits() | 0x8000_0000)
+    } else {
+        mag
+    }
+}
+
+/// Decodes an OCP 8-bit `E4M3FN` floating-point byte to IEEE 754 `f32`.
+///
+/// Bit pattern `0x7F` and `0xFF` decode to `f32::NAN`; there are no infinities in `E4M3FN`.
+#[must_use]
+pub fn fp8_e4m3_to_f32(bits: u8) -> f32 {
+    let sign_bit = u32::from(bits >> 7) << 31;
+    let exp = (bits >> 3) & 0x0F;
+    let mant = bits & 0x07;
+    if exp == 0x0F && mant == 0x07 {
+        return f32::NAN;
+    }
+    if exp == 0 {
+        if mant == 0 {
+            return f32::from_bits(sign_bit);
+        }
+        // Subnormal E4M3FN: (-1)^s * (mant / 8) * 2^-6 = (-1)^s * mant * 2^-9.
+        let mag = f32::from(mant) * f32::from_bits((127_u32 - 9) << 23);
+        return f32::from_bits(mag.to_bits() | sign_bit);
+    }
+    let f32_exp = (127_u32 - 7) + u32::from(exp);
+    let f32_mant = u32::from(mant) << 20;
+    f32::from_bits(sign_bit | (f32_exp << 23) | f32_mant)
+}
+
+/// Decodes an OCP 8-bit unsigned `E8M0` shared exponent byte to IEEE 754 `f32`.
+///
+/// `0xFF` decodes to `f32::NAN`; `0x00` decodes to `2^-127`; `1..=254` decode to `2^(bits - 127)`.
+#[must_use]
+pub const fn e8m0_to_f32(bits: u8) -> f32 {
+    if bits == 0xFF {
+        f32::NAN
+    } else if bits == 0 {
+        f32::from_bits(0x0040_0000)
+    } else {
+        f32::from_bits((bits as u32) << 23)
+    }
+}
+
+/// Decodes one 9-byte `NVFP4` micro-block (`[fp8_e4m3_scale, 8 packed E2M1 nibble bytes]`)
+/// into 16 `f32` values scaled by `global_scale`.
+///
+/// Even indices read the low nibble (`byte & 0x0F`); odd indices read the high nibble (`byte >> 4`).
+#[must_use]
+pub fn decode_nvfp4_block(block: &[u8; 9], global_scale: f32) -> [f32; 16] {
+    let scale = fp8_e4m3_to_f32(block[0]) * global_scale;
+    let mut out = [0.0_f32; 16];
+    for i in 0..8 {
+        let packed = block[1 + i];
+        out[2 * i] = fp4_e2m1_to_f32(packed & 0x0F) * scale;
+        out[2 * i + 1] = fp4_e2m1_to_f32(packed >> 4) * scale;
+    }
+    out
+}
+
+/// Decodes one 33-byte `MXFP8` block (`[e8m0_scale, 32 E4M3FN element bytes]`) into 32 `f32` values.
+#[must_use]
+pub fn decode_mxfp8_block(block: &[u8; 33]) -> [f32; 32] {
+    let scale = e8m0_to_f32(block[0]);
+    let mut out = [0.0_f32; 32];
+    for i in 0..32 {
+        out[i] = fp8_e4m3_to_f32(block[1 + i]) * scale;
+    }
+    out
 }
 
 /// Super-block layout for `Q5_K` quantization (GGML v3 / ADR-017).
@@ -1359,6 +1450,8 @@ mod tests {
             (35, Some(QuantType::TQ2_0)),
             (36, Some(QuantType::I2_S)),
             (39, Some(QuantType::MXFP4)),
+            (40, Some(QuantType::NVFP4)),
+            (41, Some(QuantType::MXFP8)),
             (4, None),
             (5, None),
             (15, None),
@@ -1366,7 +1459,7 @@ mod tests {
             (33, None),
             (37, None),
             (38, None),
-            (40, None),
+            (42, None),
             (999, None),
         ];
         for (id, expected) in expected_mappings {
@@ -1646,6 +1739,22 @@ mod tests {
                 17_usize,
                 1_usize,
             ),
+            (
+                QuantType::NVFP4,
+                40_u32,
+                "NVFP4",
+                16_usize,
+                9_usize,
+                1_usize,
+            ),
+            (
+                QuantType::MXFP8,
+                41_u32,
+                "MXFP8",
+                32_usize,
+                33_usize,
+                1_usize,
+            ),
         ];
 
         for (quant, type_id, name, block_elems, block_bytes, alignment) in specs {
@@ -1759,5 +1868,49 @@ mod tests {
                 block_bytes * 2
             );
         }
+    }
+
+    #[test]
+    fn test_nvfp4_and_mxfp8_reference_decoders() {
+        assert!((fp4_e2m1_to_f32(0x00) - 0.0).abs() < f32::EPSILON);
+        assert!((fp4_e2m1_to_f32(0x01) - 0.5).abs() < f32::EPSILON);
+        assert!((fp4_e2m1_to_f32(0x07) - 6.0).abs() < f32::EPSILON);
+        assert!((fp4_e2m1_to_f32(0x0F) - (-6.0)).abs() < f32::EPSILON);
+        assert!(fp4_e2m1_to_f32(0x08).is_sign_negative());
+
+        assert!((fp8_e4m3_to_f32(0x00) - 0.0).abs() < f32::EPSILON);
+        assert!(fp8_e4m3_to_f32(0x80).is_sign_negative());
+        assert!((fp8_e4m3_to_f32(0x38) - 1.0).abs() < f32::EPSILON);
+        assert!((fp8_e4m3_to_f32(0x7E) - 448.0).abs() < f32::EPSILON);
+        assert!((fp8_e4m3_to_f32(0xFE) - (-448.0)).abs() < f32::EPSILON);
+        assert!((fp8_e4m3_to_f32(0x01) - (1.0_f32 / 512.0_f32)).abs() < 1e-12);
+        assert!(fp8_e4m3_to_f32(0x7F).is_nan());
+        assert!(fp8_e4m3_to_f32(0xFF).is_nan());
+
+        assert!(e8m0_to_f32(0xFF).is_nan());
+        assert!((e8m0_to_f32(127) - 1.0).abs() < f32::EPSILON);
+        assert!((e8m0_to_f32(128) - 2.0).abs() < f32::EPSILON);
+        assert_eq!(e8m0_to_f32(0).to_bits(), 0x0040_0000);
+
+        let mut nv_block = [0_u8; 9];
+        nv_block[0] = 0x40; // E4M3FN = 2.0
+        nv_block[1] = 0xF7; // lo=7 (+6.0), hi=15 (-6.0)
+        nv_block[2] = 0x91; // lo=1 (+0.5), hi=9 (-0.5)
+        let nv = decode_nvfp4_block(&nv_block, 0.5);
+        assert!((nv[0] - 6.0).abs() < f32::EPSILON);
+        assert!((nv[1] - (-6.0)).abs() < f32::EPSILON);
+        assert!((nv[2] - 0.5).abs() < f32::EPSILON);
+        assert!((nv[3] - (-0.5)).abs() < f32::EPSILON);
+        assert!((nv[15] - 0.0).abs() < f32::EPSILON);
+
+        let mut mx_block = [0_u8; 33];
+        mx_block[0] = 128; // E8M0 = 2.0
+        mx_block[1] = 0x38; // 1.0 -> 2.0
+        mx_block[2] = 0xB8; // -1.0 -> -2.0
+        mx_block[32] = 0x40; // 2.0 -> 4.0
+        let mx = decode_mxfp8_block(&mx_block);
+        assert!((mx[0] - 2.0).abs() < f32::EPSILON);
+        assert!((mx[1] - (-2.0)).abs() < f32::EPSILON);
+        assert!((mx[31] - 4.0).abs() < f32::EPSILON);
     }
 }

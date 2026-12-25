@@ -362,6 +362,8 @@ fn map_safetensors_dtype(
         "F32" => Ok(QuantType::F32),
         "F16" => Ok(QuantType::F16),
         "BF16" => Ok(QuantType::BF16),
+        "NVFP4" | "F4_E2M1" => Ok(QuantType::NVFP4),
+        "MXFP8" => Ok(QuantType::MXFP8),
         other => Err(K3Error::CapabilityMismatch {
             architecture: architecture.to_owned(),
             reason: format!("tensor '{tensor_name}' uses unsupported SafeTensors dtype '{other}'"),
@@ -887,8 +889,15 @@ pub mod test_helpers {
         let mut payload = Vec::new();
         for &(name, quant, shape, bytes) in tensors {
             assert!(
-                matches!(quant, QuantType::F32 | QuantType::F16 | QuantType::BF16),
-                "synthetic SafeTensors helper supports F32/F16/BF16 only, got {quant}"
+                matches!(
+                    quant,
+                    QuantType::F32
+                        | QuantType::F16
+                        | QuantType::BF16
+                        | QuantType::NVFP4
+                        | QuantType::MXFP8
+                ),
+                "synthetic SafeTensors helper supports F32/F16/BF16/NVFP4/MXFP8 only, got {quant}"
             );
             let num_elems: usize = shape.iter().product();
             let expected = quant
@@ -1228,6 +1237,47 @@ mod tests {
                 "unexpected error for dtype {dtype}: {err:?}"
             );
         }
+
+        // 8. NVFP4 and MXFP8 SafeTensors dtype admission + malformed payload rejection
+        let nv_bytes = [0x40_u8, 0x10, 0x32, 0x54, 0x76, 0x98, 0xBA, 0xDC, 0xFE];
+        let mx_bytes = [127_u8; 33];
+        let micro_st = create_synthetic_safetensors(
+            &[("general.architecture", "dory2")],
+            &[
+                ("w.nvfp4", QuantType::NVFP4, &[16], &nv_bytes),
+                ("w.mxfp8", QuantType::MXFP8, &[32], &mx_bytes),
+            ],
+        );
+        let parsed_micro = SafeTensorsFile::from_bytes(&micro_st).expect("parse NVFP4/MXFP8");
+        assert_eq!(
+            parsed_micro.tensor("w.nvfp4").unwrap().quant(),
+            QuantType::NVFP4
+        );
+        assert_eq!(
+            parsed_micro.tensor("w.mxfp8").unwrap().quant(),
+            QuantType::MXFP8
+        );
+        assert_eq!(
+            parsed_micro.tensor("w.nvfp4").unwrap().as_bytes(),
+            &nv_bytes[..]
+        );
+        assert_eq!(
+            parsed_micro.tensor("w.mxfp8").unwrap().as_bytes(),
+            &mx_bytes[..]
+        );
+
+        // Unaligned element count for NVFP4 (15 % 16 != 0) must fail closed
+        let bad_nv_hdr = r#"{"w":{"dtype":"NVFP4","shape":[15],"data_offsets":[0,9]}}"#;
+        assert!(matches!(
+            SafeTensorsFile::from_bytes(&build_raw_safetensors(bad_nv_hdr, &nv_bytes)),
+            Err(K3Error::TensorBoundsError { .. })
+        ));
+        // Wrong byte length for MXFP8 (32 instead of 33) must fail closed
+        let bad_mx_hdr = r#"{"w":{"dtype":"MXFP8","shape":[32],"data_offsets":[0,32]}}"#;
+        assert!(matches!(
+            SafeTensorsFile::from_bytes(&build_raw_safetensors(bad_mx_hdr, &mx_bytes[..32])),
+            Err(K3Error::TensorBoundsError { .. })
+        ));
     }
 
     #[test]
@@ -1493,7 +1543,7 @@ impl ShardedSafeTensorsIndex {
 }
 
 /// Validates that `shard_name` is strictly a relative single-directory filename.
-fn validate_shard_filename(tensor_name: &str, shard_name: &str) -> Result<(), K3Error> {
+pub(crate) fn validate_shard_filename(tensor_name: &str, shard_name: &str) -> Result<(), K3Error> {
     let invalid = shard_name.is_empty()
         || shard_name == "."
         || shard_name == ".."
@@ -1642,6 +1692,34 @@ impl<'a> ShardedSafeTensors<'a> {
     #[must_use]
     pub const fn index(&self) -> &ShardedSafeTensorsIndex {
         &self.index
+    }
+
+    /// Returns the resolved model architecture string from the first shard containing metadata.
+    #[must_use]
+    pub fn architecture(&self) -> &str {
+        self.shards
+            .values()
+            .next()
+            .map_or("unknown", SafeTensorsFile::architecture)
+    }
+
+    /// Returns the number of loaded shards.
+    #[must_use]
+    pub fn shard_count(&self) -> usize {
+        self.shards.len()
+    }
+
+    /// Resolves `(shard_index, shard_name, descriptor)` for `name`, if present.
+    #[must_use]
+    pub fn tensor_shard_location(&self, name: &str) -> Option<(usize, &str, &TensorDescriptor)> {
+        let shard_name = self.index.shard_for_tensor(name)?;
+        let (idx, (key, shard)) = self
+            .shards
+            .iter()
+            .enumerate()
+            .find(|(_, (k, _))| k.as_str() == shard_name)?;
+        let desc = shard.metadata().find_tensor(name)?;
+        Some((idx, key.as_str(), desc))
     }
 }
 

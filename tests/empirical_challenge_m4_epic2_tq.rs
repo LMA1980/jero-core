@@ -57,6 +57,8 @@ fn test_adversarial_gguf_type_id_mapping_exhaustive() {
         (QuantType::TQ2_0, 35, "TQ2_0", 256, 66),
         (QuantType::I2_S, 36, "I2_S", 128, 32),
         (QuantType::MXFP4, 39, "MXFP4", 32, 17),
+        (QuantType::NVFP4, 40, "NVFP4", 16, 9),
+        (QuantType::MXFP8, 41, "MXFP8", 32, 33),
     ];
 
     let mut recognized_ids = HashSet::new();
