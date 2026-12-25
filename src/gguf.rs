@@ -1392,6 +1392,20 @@ impl ModelMetadata {
         }
     }
 
+    /// Constructs a [`ModelMetadata`] copy with merged shard tensor descriptors and total weight bytes.
+    #[must_use]
+    pub(crate) fn with_merged_tensors(
+        &self,
+        tensors: Vec<TensorDescriptor>,
+        total_weight_bytes: usize,
+    ) -> Self {
+        let mut merged = self.clone();
+        merged.tensor_count = tensors.len();
+        merged.total_weight_bytes = total_weight_bytes;
+        merged.tensors = tensors;
+        merged
+    }
+
     /// Constructs a [`ModelMetadata`] instance from internal parser-extracted parts.
     #[must_use]
     pub(crate) fn from_parts(parts: ModelMetadataParts) -> Self {
